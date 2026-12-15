@@ -38,11 +38,11 @@ The Docker container exposes the following ports for communication:
 - Port 465: SMTPS (SMTP over TLS/SSL)
 
 ### Setting the email rules
-The server loads rules from docker environment variables when booting. Each rule has two values, alias and address.
+The server loads rules from docker environment variables when booting. There are two kinds of rule: forward rules and block rules. Each rule can have these values:
 
-* alias: The email alias to check for as the recipient of incoming email. This can be a plain email address, or can contain ``*`` as a wildcard.
-* address: This is the address to forward the email to and must be a valid email address.
-* 
+* alias: The email alias to check for as the recipient of incoming email. This can be a plain email address, or can contain ``*`` as a wildcard. Always required.
+* address: The address to forward the email to. It must be a valid email address. Required for forward rules; leave it out for block rules.
+* type: Optional. Either ``forward`` or ``block`` (not case sensitive). If you leave it out, a rule with an address is a forward rule and a rule without one is a block rule.
 
 Each rule must include a sequential number starting from zero, like so:
 ```
@@ -52,6 +52,34 @@ environment:
     MailForwarder__Rules__1__alias: "*.stupid@alias-domain.co" 
     MailForwarder__Rules__1__address: "them@my-domain.co"
 ```
+
+#### Block rules
+A block rule rejects email to an alias, even if a forward rule also matches it. This is useful when you forward a whole domain with a wildcard but want to stop email to particular aliases, such as one that has been leaked to spammers.
+
+To add a block rule, give an alias with no address:
+```
+environment:
+    MailForwarder__Rules__0__alias: "*@alias-domain.co" 
+    MailForwarder__Rules__0__address: "us@my-domain.co" 
+    MailForwarder__Rules__1__alias: "*.terrible@alias-domain.co"
+    MailForwarder__Rules__2__alias: "noreply@alias-domain.co"
+```
+
+Here email to ``someone.awesome@alias-domain.co`` is forwarded to ``us@my-domain.co``, but email to ``someone.terrible@alias-domain.co`` or ``noreply@alias-domain.co`` is rejected.
+
+You can also say explicitly that a rule is a block rule. Any address on a block rule is ignored:
+```
+environment:
+    MailForwarder__Rules__1__alias: "*.terrible@alias-domain.co"
+    MailForwarder__Rules__1__type: "block"
+```
+
+How rules are applied:
+* Block rules always take priority over forward rules, wherever they appear in the list.
+* If more than one forward rule matches, the first one in the list is used.
+* Email to a blocked alias is permanently rejected when the sending server gives the recipient, so it is never accepted or forwarded.
+
+If a rule is invalid (it has no alias, it is a forward rule with no address, or it has an unknown type) the server reports an error when it starts.
 
 
 ## How it works
