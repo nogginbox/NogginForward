@@ -32,9 +32,9 @@ public class IsExpectedRecipientMailboxFilter(IReadOnlyList<IMessageRule> rules,
 
 		if (matchingRule.ForwardAddress == null)
 		{
-            _log.LogWarning("Filter by recipient - NO, rule for {recipient} had no forward address. Probably blocked.", to.AsAddress());
-            return Task.FromResult(MailboxFilterResult.NoPermanently);
-        }
+			_log.LogWarning("Filter by recipient - NO, {recipient} blocked by rule ({rule})", to.AsAddress(), matchingRule);
+			return Task.FromResult(MailboxFilterResult.NoPermanently);
+		}
 
 		_log.LogInformation("Filter by recipient - YES, can deliver to {recipient}", to.AsAddress());
 		return Task.FromResult(MailboxFilterResult.Yes);
