@@ -169,6 +169,67 @@ public class ForwardingMessageStoreTests
 		Assert.Empty(storedMailKitResponses);
 	}
 
+	[Fact]
+	public async Task ForwardsOnlyRecipientsThatAreNotBlocked()
+	{
+		// Arrange
+		const string targetEmail = "target@target-domain.com";
+		var rules = new List<IMessageRule>
+		{
+			new ForwardRule("*@alias-domain.com", targetEmail),
+			new BlockRule("blocked.*@alias-domain.com")
+		};
+		var dnsFinder = CreateMockFinder();
+		var storedMailKitResponses = new List<MailKitClientResponse>();
+		var log = Substitute.For<Logging.ILogger>();
+		var smtpClient = CreateMockSmtpClient(storedMailKitResponses);
+		ISmtpClient smtpClientFactory() => smtpClient;
+		var store = new ForwardingMessageStore(rules, dnsFinder, smtpClientFactory, log);
+		var context = CreateMockSessionContext();
+		var transaction = CreateMockEmailTransaction(
+			"blocked.spam@alias-domain.com",
+			"allowed@alias-domain.com");
+		var buffer = CreateMessageInBuffer();
+
+		// Act
+		var response = await store.SaveAsync(context, transaction, buffer, CancellationToken.None);
+
+		// Assert
+		Assert.Equal(SmtpServerResponse.Ok, response);
+		var sent = Assert.Single(storedMailKitResponses);
+		var recipient = Assert.Single(sent.Recipients!);
+		Assert.Equal(targetEmail, recipient.Address);
+	}
+
+	[Fact]
+	public async Task IgnoresEmailIfAllRecipientsAreBlocked()
+	{
+		// Arrange
+		var rules = new List<IMessageRule>
+		{
+			new ForwardRule("*@alias-domain.com", "target@target-domain.com"),
+			new BlockRule("blocked.*@alias-domain.com")
+		};
+		var dnsFinder = CreateMockFinder();
+		var storedMailKitResponses = new List<MailKitClientResponse>();
+		var log = Substitute.For<Logging.ILogger>();
+		var smtpClient = CreateMockSmtpClient(storedMailKitResponses);
+		ISmtpClient smtpClientFactory() => smtpClient;
+		var store = new ForwardingMessageStore(rules, dnsFinder, smtpClientFactory, log);
+		var context = CreateMockSessionContext();
+		var transaction = CreateMockEmailTransaction(
+			"blocked.spam@alias-domain.com",
+			"blocked.leaked@alias-domain.com");
+		var buffer = CreateMessageInBuffer();
+
+		// Act
+		var response = await store.SaveAsync(context, transaction, buffer, CancellationToken.None);
+
+		// Assert
+		Assert.Equal(SmtpServerResponse.MailboxNameNotAllowed, response);
+		Assert.Empty(storedMailKitResponses);
+	}
+
 	[Theory]
 	[InlineData(1, "test1@target1.com", "test2@target1.com")]
 	[InlineData(2, "test1@target1.com", "test2@target2.com", "test3@target1.com")]

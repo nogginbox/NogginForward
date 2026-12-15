@@ -37,11 +37,12 @@ public class ForwardingMessageStore(
 		_log.LogInformation("Begin send attempt");
 		var matchedRules = transaction.To
 			.Where(t => t != null)
-			.Select(t => (email: t, rule:_rules.FirstOrDefault(r => r.IsMatch(t.AsAddress()))))
-			.Where(t => t.rule != null)
+			.Select(t => (email: t, forwardAddress: _rules.FirstOrDefault(r => r.IsMatch(t.AsAddress()))?.ForwardAddress))
+			// Block rules match but have no forward address, so this also drops blocked recipients.
+			.Where(t => t.forwardAddress != null)
+			.Select(t => (t.email, forwardAddress: t.forwardAddress!))
 			.DistinctBy(t => t.email.AsAddress(), StringComparer.OrdinalIgnoreCase)
-			.DistinctBy(r => r.rule?.ForwardAddress.Address, StringComparer.OrdinalIgnoreCase)
-			//.Select(t => (t.email, rule:t.rule!))
+			.DistinctBy(t => t.forwardAddress.Address, StringComparer.OrdinalIgnoreCase)
 			.ToList();
 
 		if (matchedRules?.Any() != true)
@@ -56,12 +57,12 @@ public class ForwardingMessageStore(
 		{
 			var message = await GetMessageAsync(buffer, cancellationToken);
 			var sender = new MailboxAddress(transaction.From.User, transaction.From.AsAddress());
-			var hostGroups = matchedRules.GroupBy(m => m.rule?.ForwardAddress.Domain);
+			var hostGroups = matchedRules.GroupBy(m => m.forwardAddress.Domain);
 
 			var sendTasks = hostGroups.Select(async group =>
 			{
 				var domain = group.Key;
-				var forwardAddresses = group.Select(g => g.rule?.ForwardAddress).ToList();
+				var forwardAddresses = group.Select(g => g.forwardAddress).ToList();
 
 				return await ForwardEmailAsync(domain, sender, forwardAddresses, context, transaction, message, cancellationToken);
 			});
