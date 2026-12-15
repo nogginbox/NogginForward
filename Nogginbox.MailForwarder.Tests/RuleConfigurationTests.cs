@@ -31,15 +31,42 @@ public class RuleConfigurationTests
 	}
 
 	[Fact]
-	public void RuleWithoutAddressBindsAsBlockRule()
+	public void RuleWithoutAddressOrTypeIsAnErrorNotABlockRule()
+	{
+		// Block rules must be explicit, so a forgotten address must not silently block the alias.
+		var config = Bind(new()
+		{
+			["MailForwarder:Rules:0:alias"] = "*@alias-domain.com",
+		});
+
+		var ex = Assert.Throws<InvalidOperationException>(() => Assert.Single(config.Rules).CreateRule());
+		Assert.Contains("missing an address", ex.Message);
+	}
+
+	[Fact]
+	public void BlockTypeWithoutAddressBindsAsBlockRule()
 	{
 		var config = Bind(new()
 		{
 			["MailForwarder:Rules:0:alias"] = "blocked@alias-domain.com",
+			["MailForwarder:Rules:0:type"] = "block",
 		});
 
 		var rule = Assert.IsType<BlockRule>(Assert.Single(config.Rules).CreateRule());
 		Assert.Equal("blocked@alias-domain.com", rule.AliasPattern);
+	}
+
+	[Fact]
+	public void ExplicitForwardTypeBindsAsForwardRule()
+	{
+		var config = Bind(new()
+		{
+			["MailForwarder:Rules:0:alias"] = "*@alias-domain.com",
+			["MailForwarder:Rules:0:address"] = "target@target-domain.com",
+			["MailForwarder:Rules:0:type"] = "Forward",
+		});
+
+		Assert.IsType<ForwardRule>(Assert.Single(config.Rules).CreateRule());
 	}
 
 	[Theory]
@@ -66,6 +93,7 @@ public class RuleConfigurationTests
 			["MailForwarder:Rules:0:alias"] = "*@alias-domain.com",
 			["MailForwarder:Rules:0:address"] = "target@target-domain.com",
 			["MailForwarder:Rules:1:alias"] = "blocked@alias-domain.com",
+			["MailForwarder:Rules:1:type"] = "block",
 		});
 
 		var rules = config.Rules.Select(r => r.CreateRule()).ToList();
