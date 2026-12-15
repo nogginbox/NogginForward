@@ -1,4 +1,5 @@
 ﻿using MailKit.Net.Smtp;
+using MailKit;
 using MimeKit;
 using Nogginbox.MailForwarder.Server.Dns;
 using Nogginbox.MailForwarder.Server.MailRules;
@@ -43,7 +44,7 @@ public class ForwardingMessageStoreTests
 		Assert.Equal(SmtpServerResponse.Ok, response);
 
 		await smtpClient.Received()
-			.SendAsync(Arg.Any<MimeMessage>(), Arg.Any<MailboxAddress>(), Arg.Any<IEnumerable<MailboxAddress>>(), Arg.Any<CancellationToken>());
+			.SendAsync(Arg.Any<ISendRequest>(), Arg.Any<CancellationToken>());
 		
 		var storedMailKitResponse = Assert.Single(storedMailKitResponses);
 		Assert.NotNull(storedMailKitResponse.Recipients);
@@ -88,7 +89,7 @@ public class ForwardingMessageStoreTests
 		Assert.Equal(SmtpServerResponse.Ok, response);
 
 		await smtpClient.Received()
-			.SendAsync(Arg.Any<MimeMessage>(), Arg.Any<MailboxAddress>(), Arg.Any<IEnumerable<MailboxAddress>>(), Arg.Any<CancellationToken>());
+			.SendAsync(Arg.Any<ISendRequest>(), Arg.Any<CancellationToken>());
 
 		var storedMailKitResponse = Assert.Single(storedMailKitResponses);
 		Assert.NotNull(storedMailKitResponse.Recipients);
@@ -128,7 +129,7 @@ public class ForwardingMessageStoreTests
 		Assert.Equal(SmtpServerResponse.Ok, response);
 
 		await smtpClient.Received()
-			.SendAsync(Arg.Any<MimeMessage>(), Arg.Any<MailboxAddress>(), Arg.Any<IEnumerable<MailboxAddress>>(), Arg.Any<CancellationToken>());
+			.SendAsync(Arg.Any<ISendRequest>(), Arg.Any<CancellationToken>());
 
 		var storedMailKitResponse = Assert.Single(storedMailKitResponses);
 		Assert.NotNull(storedMailKitResponse.Recipients);
@@ -262,7 +263,7 @@ public class ForwardingMessageStoreTests
 		Assert.Equal(SmtpServerResponse.Ok, storeResponse);
 
 		await smtpClient.Received()
-			.SendAsync(Arg.Any<MimeMessage>(), Arg.Any<MailboxAddress>(), Arg.Any<IEnumerable<MailboxAddress>>(), Arg.Any<CancellationToken>());
+			.SendAsync(Arg.Any<ISendRequest>(), Arg.Any<CancellationToken>());
 
 		Assert.Equal(domainCount, storedMailKitResponses.Count); // One response per domain
 
@@ -322,13 +323,15 @@ public class ForwardingMessageStoreTests
 	private static ISmtpClient CreateMockSmtpClient(IList<MailKitClientResponse> storedResponses)
 	{
 		var sub = Substitute.For<ISmtpClient>();
-		sub.SendAsync(Arg.Any<MimeMessage>(), Arg.Any<MailboxAddress>(), Arg.Any<IEnumerable<MailboxAddress>>(), Arg.Any<CancellationToken>())
+		sub.SendAsync(Arg.Any<ISendRequest>(), Arg.Any<CancellationToken>())
 			.Returns(x => {
+				var request = (ISendRequest)x[0];
+				var recipients = request.Recipients?.ToList() ?? [];
 				storedResponses.Add(new MailKitClientResponse
 				{
-					Recipients = ((IEnumerable<MailboxAddress>)x[2])
+					Recipients = recipients
 				});
-				return Task.FromResult("OK");
+				return Task.FromResult(new SendResult("OK", recipients, []));
 			});
 		return sub;
 	}

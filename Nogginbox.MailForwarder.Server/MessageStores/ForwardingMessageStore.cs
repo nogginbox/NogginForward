@@ -1,4 +1,5 @@
-﻿using MailKit.Net.Smtp;
+﻿using MailKit;
+using MailKit.Net.Smtp;
 using MailKit.Security;
 using Microsoft.Extensions.Logging;
 using MimeKit;
@@ -107,8 +108,13 @@ public class ForwardingMessageStore(
 
 		try
 		{
-			var response = await smtpClient.SendAsync(message, sender, recipients: forwardRecipients, cancellationToken);
-			_log.LogInformation("Forward server responded with {response}", response);
+			var request = new SendRequest(message, sender, forwardRecipients);
+			var result = await smtpClient.SendAsync(request, cancellationToken);
+			_log.LogInformation("Forward server responded with {response}", result.ResponseText);
+			if (result.RejectedRecipients.Count > 0)
+			{
+				_log.LogWarning("Forward server rejected recipients: {recipients}", string.Join(", ", result.RejectedRecipients));
+			}
 		}
 		catch (SmtpCommandException ex)
 		{

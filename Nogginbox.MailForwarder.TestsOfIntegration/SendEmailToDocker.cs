@@ -55,7 +55,7 @@ namespace Nogginbox.MailForwarder.TestsOfIntegration
 			try
 			{
 				// Send the email
-				response = await client.SendAsync(message);
+				response = (await client.SendAsync(message)).ResponseText;
 			}
 			catch (Exception ex)
 			{
