@@ -10,5 +10,5 @@ public record BlockRule(string AliasPattern) : AliasMessageRuleBase(AliasPattern
 
     public bool IsMatch(string address) => IsValid() && _aliasRegex.IsMatch(address);
 
-    public override string ToString() => $"Block: {AliasPattern}.";
+    public override string ToString() => $"Block: {AliasPattern}";
 }

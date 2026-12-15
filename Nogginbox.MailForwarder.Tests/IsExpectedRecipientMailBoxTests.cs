@@ -1,5 +1,4 @@
-﻿using DnsClient;
-using MimeKit;
+﻿using MimeKit;
 using Nogginbox.MailForwarder.Server.MailboxFilters;
 using Nogginbox.MailForwarder.Server.MailRules;
 using NSubstitute;
@@ -99,10 +98,10 @@ public class IsExpectedRecipientMailBoxTests
 
         var forwardRecipient = new MailboxAddress("Tester 1", $"tester1@null.{Tld}");
         var rules = new List<IMessageRule>
-    {
-        new ForwardRule($"*@null.{Tld}", forwardRecipient),
-        new BlockRule($"richard.*@null.{Tld}")
-    };
+        {
+            new ForwardRule($"*@null.{Tld}", forwardRecipient),
+            new BlockRule($"richard.*@null.{Tld}")
+        };
         var filter = new IsExpectedRecipientMailboxFilter(rules, log);
 
         var to = new Mailbox(email);
