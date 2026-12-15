@@ -5,6 +5,7 @@ WORKDIR /app
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
+COPY ["Directory.Packages.props", "./"]
 COPY ["Nogginbox.MailForwarder.Server/Nogginbox.MailForwarder.Server.csproj", "Nogginbox.MailForwarder.Server/"]
 RUN dotnet restore "Nogginbox.MailForwarder.Server/Nogginbox.MailForwarder.Server.csproj"
 COPY . .
