@@ -6,7 +6,7 @@ using Nogginbox.MailForwarder.Server.Configuration;
 using Nogginbox.MailForwarder.Server.Telemetry;
 using System.Globalization;
 
-const decimal Version = 1.01m;
+const decimal Version = 1.1m;
 
 Console.WriteLine($"NogginForward Server {Version}");
 
