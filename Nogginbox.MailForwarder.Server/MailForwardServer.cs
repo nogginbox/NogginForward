@@ -8,6 +8,7 @@ using Nogginbox.MailForwarder.Server.Dns;
 using Nogginbox.MailForwarder.Server.MailboxFilters;
 using Nogginbox.MailForwarder.Server.MailRules;
 using Nogginbox.MailForwarder.Server.MessageStores;
+using Nogginbox.MailForwarder.Server.Telemetry;
 using SmtpServer;
 using SmtpServer.Authentication;
 using Logging = Microsoft.Extensions.Logging;
@@ -33,10 +34,11 @@ public class MailForwardServer
 			.Build();
 
 		var loggerFactory = services.GetRequiredService<Logging.ILoggerFactory>();
-		Init(config, options, loggerFactory);
+		var metrics = services.GetRequiredService<MailForwarderMetrics>();
+		Init(config, options, loggerFactory, metrics);
 	}
 
-	private void Init(ForwardConfiguration configuration, ISmtpServerOptions smtpOptions, Logging.ILoggerFactory loggerFactory)
+	private void Init(ForwardConfiguration configuration, ISmtpServerOptions smtpOptions, Logging.ILoggerFactory loggerFactory, MailForwarderMetrics metrics)
 	{
 		if(configuration.Rules?.Any() != true)
 		{
@@ -47,9 +49,9 @@ public class MailForwardServer
 		LoadRules(configuration, log);
 
 		var serviceProvider = new SmtpServiceProvider();
-		serviceProvider.Add(new IsExpectedRecipientMailboxFilter(_rules, loggerFactory.CreateLogger<IsExpectedRecipientMailboxFilter>()));
+		serviceProvider.Add(new IsExpectedRecipientMailboxFilter(_rules, loggerFactory.CreateLogger<IsExpectedRecipientMailboxFilter>(), metrics));
 		serviceProvider.Add(new SampleUserAuthenticator());
-		serviceProvider.Add(new ForwardingMessageStore(_rules, _dnsFinder, () => new SmtpClient(), loggerFactory.CreateLogger<ForwardingMessageStore>()));
+		serviceProvider.Add(new ForwardingMessageStore(_rules, _dnsFinder, () => new SmtpClient(), loggerFactory.CreateLogger<ForwardingMessageStore>(), metrics));
 		//serviceProvider.Add(new SampleUserAuthenticator());
 		_server = new SmtpServer.SmtpServer(smtpOptions, serviceProvider);
 		RegisterSmtpEvents(_server, log);

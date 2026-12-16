@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using MimeKit;
 using Nogginbox.MailForwarder.Server.Dns;
 using Nogginbox.MailForwarder.Server.MailRules;
+using Nogginbox.MailForwarder.Server.Telemetry;
 using SmtpServer;
 using SmtpServer.Mail;
 using SmtpServer.Storage;
@@ -21,8 +22,10 @@ public class ForwardingMessageStore(
 	IReadOnlyList<IMessageRule> rules,
 	IDnsMxFinder dnsFinder,
 	Func<ISmtpClient> smtpClientFactory,
-	Logging.ILogger log) : MessageStore
+	Logging.ILogger log,
+	MailForwarderMetrics? metrics = null) : MessageStore
 {
+	private readonly MailForwarderMetrics _metrics = metrics ?? new();
 	private readonly IDnsMxFinder _dnsFinder = dnsFinder;
 	private readonly Logging.ILogger _log = log;
 	private readonly IReadOnlyList<IMessageRule> _rules = [.. rules.OrderByRuleType()];
@@ -38,10 +41,10 @@ public class ForwardingMessageStore(
 		_log.LogInformation("Begin send attempt");
 		var matchedRules = transaction.To
 			.Where(t => t != null)
-			.Select(t => (email: t, forwardAddress: _rules.FirstOrDefault(r => r.IsMatch(t.AsAddress()))?.ForwardAddress))
+			.Select(t => (email: t, rule: _rules.FirstOrDefault(r => r.IsMatch(t.AsAddress()))))
 			// Block rules match but have no forward address, so this also drops blocked recipients.
-			.Where(t => t.forwardAddress != null)
-			.Select(t => (t.email, forwardAddress: t.forwardAddress!))
+			.Where(t => t.rule?.ForwardAddress != null)
+			.Select(t => (t.email, rule: t.rule!, forwardAddress: t.rule!.ForwardAddress!))
 			.DistinctBy(t => t.email.AsAddress(), StringComparer.OrdinalIgnoreCase)
 			.DistinctBy(t => t.forwardAddress.Address, StringComparer.OrdinalIgnoreCase)
 			.ToList();
@@ -54,37 +57,78 @@ public class ForwardingMessageStore(
 			return SmtpServerResponse.MailboxNameNotAllowed;
 		}
 
+		MimeMessage message;
 		try
 		{
-			var message = await GetMessageAsync(buffer, cancellationToken);
-			var sender = new MailboxAddress(transaction.From.User, transaction.From.AsAddress());
-			var hostGroups = matchedRules.GroupBy(m => m.forwardAddress.Domain);
-
-			var sendTasks = hostGroups.Select(async group =>
-			{
-				var domain = group.Key;
-				var forwardAddresses = group.Select(g => g.forwardAddress).ToList();
-
-				return await ForwardEmailAsync(domain, sender, forwardAddresses, context, transaction, message, cancellationToken);
-			});
-			var sendResponses = await Task.WhenAll(sendTasks);
-
-			if(sendResponses.Any(r => r == SmtpServerResponse.Ok))
-			{
-				// Todo: Better logging if not all emails are sent ok
-				_log.LogInformation("Email forwarded");
-				return SmtpServerResponse.Ok;
-			}
+			message = await GetMessageAsync(buffer, cancellationToken);
 		}
-		catch(Exception ex)
+		catch (Exception ex)
 		{
-			_log.LogError(ex, "Error forwarding email - {message}", ex.Message);	
+			_log.LogError(ex, "Error reading email - {message}", ex.Message);
+			foreach (var matched in matchedRules)
+			{
+				_metrics.EmailNotForwarded(NotForwardedReason.ForwardFailed, matched.rule);
+			}
+			return SmtpServerResponse.TransactionFailed;
 		}
-		
+
+		var sender = new MailboxAddress(transaction.From.User, transaction.From.AsAddress());
+		var hostGroups = matchedRules.GroupBy(m => m.forwardAddress.Domain);
+
+		var sendTasks = hostGroups.Select(async group =>
+		{
+			var domain = group.Key;
+			var recipients = group.ToList();
+			var forwardAddresses = recipients.Select(r => r.forwardAddress).ToList();
+
+			// Each domain succeeds or fails on its own, so one failure doesn't lose the others' results.
+			ForwardResult result;
+			try
+			{
+				result = await ForwardEmailAsync(domain, sender, forwardAddresses, context, transaction, message, cancellationToken);
+			}
+			catch (Exception ex)
+			{
+				_log.LogError(ex, "Error forwarding email to {domain} - {message}", domain, ex.Message);
+				result = new ForwardResult(SmtpServerResponse.TransactionFailed, []);
+			}
+
+			foreach (var recipient in recipients)
+			{
+				if (result.Response != SmtpServerResponse.Ok)
+				{
+					_metrics.EmailNotForwarded(NotForwardedReason.ForwardFailed, recipient.rule);
+				}
+				else if (result.RejectedRecipients.Any(r => r.Address.Equals(recipient.forwardAddress.Address, StringComparison.OrdinalIgnoreCase)))
+				{
+					_metrics.EmailNotForwarded(NotForwardedReason.RejectedByDestination, recipient.rule);
+				}
+				else
+				{
+					_metrics.EmailForwarded(recipient.rule);
+				}
+			}
+
+			return result.Response;
+		});
+		var sendResponses = await Task.WhenAll(sendTasks);
+
+		if (sendResponses.Any(r => r == SmtpServerResponse.Ok))
+		{
+			// Todo: Better logging if not all emails are sent ok
+			_log.LogInformation("Email forwarded");
+			return SmtpServerResponse.Ok;
+		}
+
 		return SmtpServerResponse.TransactionFailed;
 	}
 
-	private async Task<SmtpServerResponse> ForwardEmailAsync(string mailserverDomain, MailboxAddress sender, List<MailboxAddress> forwardRecipients, ISessionContext context, IMessageTransaction transaction, MimeMessage message, CancellationToken cancellationToken)
+	/// <summary>
+	/// The outcome of forwarding an email to one mail server.
+	/// </summary>
+	private record ForwardResult(SmtpServerResponse Response, IReadOnlyList<MailboxAddress> RejectedRecipients);
+
+	private async Task<ForwardResult> ForwardEmailAsync(string mailserverDomain, MailboxAddress sender, List<MailboxAddress> forwardRecipients, ISessionContext context, IMessageTransaction transaction, MimeMessage message, CancellationToken cancellationToken)
 	{
 		var mailServer = (await _dnsFinder.LookupMxServers(mailserverDomain)).FirstOrDefault()
 			?? throw new Exception($"No mailserver found for domain '{mailserverDomain}'");
@@ -106,23 +150,22 @@ public class ForwardingMessageStore(
 		// Note: only needed if the SMTP server requires authentication
 		//client.Authenticate("joey", "password");
 
+		IReadOnlyList<MailboxAddress> rejectedRecipients;
 		try
 		{
 			var request = new SendRequest(message, sender, forwardRecipients);
 			var result = await smtpClient.SendAsync(request, cancellationToken);
 			_log.LogInformation("Forward server responded with {response}", result.ResponseText);
-			if (result.RejectedRecipients.Count > 0)
+			rejectedRecipients = result.RejectedRecipients;
+			if (rejectedRecipients.Count > 0)
 			{
-				_log.LogWarning("Forward server rejected recipients: {recipients}", string.Join(", ", result.RejectedRecipients));
+				_log.LogWarning("Forward server rejected recipients: {recipients}", string.Join(", ", rejectedRecipients));
 			}
 		}
 		catch (SmtpCommandException ex)
 		{
 			_log.LogError(ex, "Failed to send ({code}): {response}", ex.StatusCode, ex.Message);
-			return ex.StatusCode switch
-			{
-				_ => SmtpServerResponse.MailboxUnavailable
-			}; ;
+			return new ForwardResult(SmtpServerResponse.MailboxUnavailable, []);
 		}
 		catch (Exception ex)
 		{
@@ -134,7 +177,7 @@ public class ForwardingMessageStore(
 			await smtpClient.DisconnectAsync(true, cancellationToken);
 		}
 
-		return SmtpServerResponse.Ok;
+		return new ForwardResult(SmtpServerResponse.Ok, rejectedRecipients);
 	}
 
 	private async static Task<MimeMessage> GetMessageAsync(ReadOnlySequence<byte> buffer, CancellationToken cancellationToken)

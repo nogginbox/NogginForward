@@ -3,10 +3,15 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Nogginbox.MailForwarder.Server;
 using Nogginbox.MailForwarder.Server.Configuration;
+using Nogginbox.MailForwarder.Server.Telemetry;
+using System.Reflection;
 
-const decimal Version = 1.01m;
+// The version is set in Directory.Build.props. Drop the "+commit" suffix the SDK adds.
+var version = typeof(Program).Assembly
+	.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+	.Split('+')[0] ?? "unknown";
 
-Console.WriteLine($"NogginForward Server {Version}");
+Console.WriteLine($"NogginForward Server {version}");
 
 var environmentName = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT");
 var configuration = new ConfigurationBuilder()
@@ -16,6 +21,7 @@ var configuration = new ConfigurationBuilder()
 	.AddEnvironmentVariables()
 	.Build();
 
+var telemetryEnabled = TelemetrySetup.IsEnabled(configuration);
 
 var services = new ServiceCollection()
 	.AddOptions()
@@ -27,12 +33,35 @@ var services = new ServiceCollection()
 			options.SingleLine = true;
 			options.TimestampFormat = "HH:mm:ss ";
 		});
+		if (telemetryEnabled)
+		{
+			loggingBuilder.AddOtlpLogging(configuration, version);
+		}
 	})
+	.AddSingleton<MailForwarderMetrics>()
 	.Configure<ForwardConfiguration>(configuration.GetRequiredSection("MailForwarder"))
 	.BuildServiceProvider();
 
+var meterProvider = telemetryEnabled ? TelemetrySetup.CreateMeterProvider(configuration, version) : null;
+
+// Docker stops the container with SIGTERM, which raises ProcessExit.
+// Disposing the providers sends any logs and metrics not yet exported.
+AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+{
+	meterProvider?.Dispose();
+	services.Dispose();
+};
+
 var log = services.GetRequiredService<ILogger<Program>>();
-log.LogInformation("Starting NogginForward {Version}", Version);
+log.LogInformation("Starting NogginForward {Version}", version);
+if (telemetryEnabled)
+{
+	log.LogInformation("OpenTelemetry export is on, sending logs and metrics to {endpoint}", configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]);
+}
+else
+{
+	log.LogInformation("OpenTelemetry export is off. Set OTEL_EXPORTER_OTLP_ENDPOINT to turn it on.");
+}
 
 var server = new MailForwardServer(services);
 

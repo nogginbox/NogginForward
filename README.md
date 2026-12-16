@@ -79,6 +79,35 @@ How rules are applied:
 If a rule is invalid (it has no alias, it is a forward rule with no address, or it has an unknown type) the server reports an error and doesn't start.
 
 
+### Sending logs and metrics to OpenTelemetry
+The server can send its logs and metrics to any service that accepts OpenTelemetry (OTLP), such as [OpenObserve](https://openobserve.ai/), Grafana or Seq. This is off unless you set ``OTEL_EXPORTER_OTLP_ENDPOINT``. Console logging carries on as normal either way.
+
+It is configured with the standard OpenTelemetry environment variables. For example, to send to OpenObserve:
+```
+environment:
+    OTEL_EXPORTER_OTLP_ENDPOINT: "http://your-openobserve-host:5080/api/default"
+    OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf"
+    OTEL_EXPORTER_OTLP_HEADERS: "Authorization=Basic <base64 of user-email:password>"
+```
+
+* OTEL_EXPORTER_OTLP_ENDPOINT: The OTLP endpoint. For OpenObserve this is ``/api/`` followed by your organisation name.
+* OTEL_EXPORTER_OTLP_PROTOCOL: ``grpc`` (the default) or ``http/protobuf``.
+* OTEL_EXPORTER_OTLP_HEADERS: Optional headers, such as authentication, as comma separated ``key=value`` pairs.
+* OTEL_SERVICE_NAME: Optional. The service name to report. Defaults to ``nogginforward``.
+* OTEL_METRIC_EXPORT_INTERVAL: Optional. How often metrics are sent, in milliseconds. Defaults to 60000.
+
+#### Metrics
+Each email is counted once per recipient:
+
+* ``nogginforward.emails.forwarded``: Emails forwarded to a target address. Tagged with ``rule``, the alias pattern of the rule that matched.
+* ``nogginforward.emails.not_forwarded``: Emails that were not forwarded. Tagged with ``reason``, and with ``rule`` when a rule matched. The reasons are:
+  * ``blocked``: the recipient matched a block rule.
+  * ``no_rule``: the recipient didn't match any rule.
+  * ``forward_failed``: forwarding failed, for example the target domain's mail server couldn't be found or reached.
+  * ``rejected_by_destination``: the target mail server refused the forward address.
+
+Recipient addresses are never included in metrics, so spam to random addresses can't flood your metrics store with new values.
+
 ## How it works
 
 This server relies on the following projects:

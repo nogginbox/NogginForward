@@ -11,5 +11,10 @@ public interface IMessageRule
     /// <returns></returns>
     bool IsMatch(string address);
 
+    /// <summary>
+    /// The alias pattern this rule matches. Can contain * as a wildcard.
+    /// </summary>
+    string AliasPattern { get; }
+
     MailboxAddress? ForwardAddress { get; }
 }

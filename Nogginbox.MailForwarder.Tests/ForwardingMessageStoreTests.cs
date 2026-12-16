@@ -4,6 +4,7 @@ using MimeKit;
 using Nogginbox.MailForwarder.Server.Dns;
 using Nogginbox.MailForwarder.Server.MailRules;
 using Nogginbox.MailForwarder.Server.MessageStores;
+using Nogginbox.MailForwarder.Server.Telemetry;
 using NSubstitute;
 using SmtpServer;
 using SmtpServer.Mail;
@@ -287,6 +288,114 @@ public class ForwardingMessageStoreTests
 
 		await smtpClient
 			.Received(domainCount).DisconnectAsync(true, Arg.Any<CancellationToken>());
+	}
+
+	private const string ForwardedMetric = "nogginforward.emails.forwarded";
+	private const string NotForwardedMetric = "nogginforward.emails.not_forwarded";
+
+	[Fact]
+	public async Task SuccessfulForwardRecordsForwardedMetricWithRule()
+	{
+		// Arrange
+		using var metrics = new MailForwarderMetrics();
+		using var recorder = new MetricRecorder(metrics.Meter);
+		var rules = new List<IMessageRule>
+		{
+			new ForwardRule("someone.*@alias-domain.com", "target@target-domain.com")
+		};
+		var smtpClient = CreateMockSmtpClient([]);
+		var store = new ForwardingMessageStore(rules, CreateMockFinder(), () => smtpClient, Substitute.For<Logging.ILogger>(), metrics);
+
+		// Act
+		var response = await store.SaveAsync(CreateMockSessionContext(), CreateMockEmailTransaction("someone.testing@alias-domain.com"), CreateMessageInBuffer(), CancellationToken.None);
+
+		// Assert
+		Assert.Equal(SmtpServerResponse.Ok, response);
+		Assert.Equal(1, recorder.Total(ForwardedMetric, ("rule", "someone.*@alias-domain.com")));
+		Assert.Equal(0, recorder.Total(NotForwardedMetric));
+	}
+
+	[Fact]
+	public async Task FailedForwardRecordsForwardFailedMetric()
+	{
+		// Arrange
+		using var metrics = new MailForwarderMetrics();
+		using var recorder = new MetricRecorder(metrics.Meter);
+		var rules = new List<IMessageRule>
+		{
+			new ForwardRule("*@alias-domain.com", "target@missing-domain.com")
+		};
+		var dnsFinder = Substitute.For<IDnsMxFinder>();
+		dnsFinder.LookupMxServers(Arg.Any<string>()).Returns(Task.FromException<IList<string>>(new Exception("Non-Existent Domain")));
+		var smtpClient = CreateMockSmtpClient([]);
+		var store = new ForwardingMessageStore(rules, dnsFinder, () => smtpClient, Substitute.For<Logging.ILogger>(), metrics);
+
+		// Act
+		var response = await store.SaveAsync(CreateMockSessionContext(), CreateMockEmailTransaction("someone@alias-domain.com"), CreateMessageInBuffer(), CancellationToken.None);
+
+		// Assert
+		Assert.Equal(SmtpServerResponse.TransactionFailed, response);
+		Assert.Equal(1, recorder.Total(NotForwardedMetric, ("reason", NotForwardedReason.ForwardFailed), ("rule", "*@alias-domain.com")));
+		Assert.Equal(0, recorder.Total(ForwardedMetric));
+	}
+
+	[Fact]
+	public async Task OneFailedDomainDoesNotStopOtherDomainsBeingForwarded()
+	{
+		// Arrange
+		using var metrics = new MailForwarderMetrics();
+		using var recorder = new MetricRecorder(metrics.Meter);
+		var rules = new List<IMessageRule>
+		{
+			new ForwardRule("good@alias-domain.com", "target@good-domain.com"),
+			new ForwardRule("bad@alias-domain.com", "target@missing-domain.com")
+		};
+		var dnsFinder = Substitute.For<IDnsMxFinder>();
+		dnsFinder.LookupMxServers("good-domain.com").Returns(Task.FromResult<IList<string>>(["mail.local"]));
+		dnsFinder.LookupMxServers("missing-domain.com").Returns(Task.FromException<IList<string>>(new Exception("Non-Existent Domain")));
+		var storedMailKitResponses = new List<MailKitClientResponse>();
+		var smtpClient = CreateMockSmtpClient(storedMailKitResponses);
+		var store = new ForwardingMessageStore(rules, dnsFinder, () => smtpClient, Substitute.For<Logging.ILogger>(), metrics);
+
+		// Act
+		var response = await store.SaveAsync(CreateMockSessionContext(), CreateMockEmailTransaction("good@alias-domain.com", "bad@alias-domain.com"), CreateMessageInBuffer(), CancellationToken.None);
+
+		// Assert
+		Assert.Equal(SmtpServerResponse.Ok, response);
+		var sent = Assert.Single(storedMailKitResponses);
+		Assert.Equal("target@good-domain.com", Assert.Single(sent.Recipients!).Address);
+		Assert.Equal(1, recorder.Total(ForwardedMetric, ("rule", "good@alias-domain.com")));
+		Assert.Equal(1, recorder.Total(NotForwardedMetric, ("reason", NotForwardedReason.ForwardFailed), ("rule", "bad@alias-domain.com")));
+	}
+
+	[Fact]
+	public async Task RecipientRejectedByDestinationRecordsRejectedMetric()
+	{
+		// Arrange
+		using var metrics = new MailForwarderMetrics();
+		using var recorder = new MetricRecorder(metrics.Meter);
+		var rules = new List<IMessageRule>
+		{
+			new ForwardRule("one@alias-domain.com", "accepted@target-domain.com"),
+			new ForwardRule("two@alias-domain.com", "rejected@target-domain.com")
+		};
+		var smtpClient = Substitute.For<ISmtpClient>();
+		smtpClient.SendAsync(Arg.Any<ISendRequest>(), Arg.Any<CancellationToken>())
+			.Returns(x =>
+			{
+				var recipients = ((ISendRequest)x[0]).Recipients!.ToList();
+				var rejected = recipients.Where(r => r.Address == "rejected@target-domain.com").ToList();
+				return Task.FromResult(new SendResult("OK", recipients.Except(rejected).ToList(), rejected));
+			});
+		var store = new ForwardingMessageStore(rules, CreateMockFinder(), () => smtpClient, Substitute.For<Logging.ILogger>(), metrics);
+
+		// Act
+		var response = await store.SaveAsync(CreateMockSessionContext(), CreateMockEmailTransaction("one@alias-domain.com", "two@alias-domain.com"), CreateMessageInBuffer(), CancellationToken.None);
+
+		// Assert
+		Assert.Equal(SmtpServerResponse.Ok, response);
+		Assert.Equal(1, recorder.Total(ForwardedMetric, ("rule", "one@alias-domain.com")));
+		Assert.Equal(1, recorder.Total(NotForwardedMetric, ("reason", NotForwardedReason.RejectedByDestination), ("rule", "two@alias-domain.com")));
 	}
 
 	private static ReadOnlySequence<byte> CreateMessageInBuffer()
