@@ -1,0 +1,10 @@
+<Project>
+  <!-- Shared by every project in the solution. Bump Version here for a new release. -->
+  <PropertyGroup>
+    <Version>1.1</Version>
+    <Product>NogginForward</Product>
+    <Company>Garsonix Ltd</Company>
+    <Authors>Garsonix Ltd</Authors>
+    <Copyright>Copyright (c) 2023-2026 Garsonix Ltd</Copyright>
+  </PropertyGroup>
+</Project>
